@@ -1,0 +1,477 @@
+---
+title: "New York Knicks Performance Analysis"
+output: github_document
+---
+
+GROUP: John Tapia, James Pfaff. Jacob Dudas
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = FALSE,
+  message = FALSE,
+  warning = FALSE,
+  fig.path = "images/"
+)
+```
+
+Imported libraries
+
+```{r libraries}
+# Run once if necessary: install.packages(c("tidyverse", "knitr", "rmarkdown"))
+library(tidyverse)
+library(ggplot2)
+library(dplyr)
+```
+
+# **1) Business Understanding**
+
+**Research Question: What factors contribute most to the New York Knicks' on-court success, and how has the importance of these factors evolved over time?**
+
+Instead of looking at the Knicks' win-loss record, we want to understand which aspects of their performance are different between wins and losses.
+
+The NBA's statistics uses shooting, possessions, rebounding and free-throws. Effective field goal percentage is useful for measuring shooting because it accounts for the extra point earned from a three-pointer. Rebounds and steals also give teams additional opportunities, while turnovers end possessions. We expect efficient shooting, more rebounds and fewer turnovers to be associated with winning.
+
+Since the game of basektball has changed over time, we want to see if the statistics associated with winning in the 1990s and early 2000s are still important in recent seasons. We will use EDA to examine these relationships and regression to determine which statistics contribute the most information about a win or loss.
+
+Source: The entire data set comes from NBA.com. The NBA gathers all this data from multi-camera computer vision tracking systems in every arena. We retrieved team game logs from the R package hoopR.
+
+# **2) Data Understanding**
+
+The original CSV includes 2,932 observations and 31 variables from November 6, 1992 to December 2, 2026. Each observation represents one Knicks game. The dataset includes regular-season games and playoff games. The 2026–27 season is still incomplete at the time of collection. Our main analysis focuses on regular-season games because playoff participation depends on regular-season success.
+
+Most basketball statistics are quantitative ratio variables. Game outcome, team identifiers and matchup are nominal categorical variables, while the game date is a nominal variable. The table below describes the original columns, grouping related statistics together.
+
+```{r feature-descriptions}
+knicks_features <- data.frame(
+  Feature = c("SEASON_ID, season", "TEAM_ID, TEAM_ABBREVIATION, TEAM_NAME",
+              "GAME_ID", "GAME_DATE", "MATCHUP", "WL", "MIN",
+              "FGM, FGA, FG_PCT", "FG3M, FG3A, FG3_PCT",
+              "FTM, FTA, FT_PCT", "OREB, DREB, REB", "AST",
+              "STL, BLK", "TOV", "PF", "PTS", "PLUS_MINUS",
+              "VIDEO_AVAILABLE", "season_type"),
+  Description = c("Season identifier and season label", "Team identifiers",
+                  "Unique game identifier", "Date of game", "Opponent and home/away designation",
+                  "Win or loss", "Total player minutes",
+                  "Field goals made, attempted and fraction made",
+                  "Three-pointers made, attempted and fraction made",
+                  "Free throws made, attempted and fraction made",
+                  "Offensive, defensive and total rebounds", "Assists",
+                  "Steals and blocks", "Turnovers", "Personal fouls",
+                  "Points scored", "Final score differential", "Video availability flag",
+                  "Regular season or playoffs"),
+  `Data Type` = c("Nominal", "Nominal", "Nominal", "Ordinal", "Nominal", "Nominal",
+                  rep("Ratio", 10), "Interval", "Nominal", "Nominal"),
+  check.names = FALSE
+)
+knitr::kable(knicks_features, caption = "Knicks Dataset: Feature Descriptions")
+```
+
+# **3) Data Preparation**
+
+We created a csv path in order to load the data and put it inside 'raw' since we are going to make further changes.
+
+```{r import-data}
+
+csv_path <- "knicks_all_games.csv"
+
+raw <- read_csv(
+  csv_path,
+  show_col_types = FALSE,
+  col_types = cols(
+    GAME_ID = col_character(),
+    SEASON_ID = col_character(),
+    TEAM_ID = col_character(),
+    GAME_DATE = col_date(),
+    .default = col_guess()
+  )
+)
+
+# Dataset overview
+dataset_summary <- tibble(
+  Description = c("Number of observations",
+                  "Number of variables",
+                  "Earliest game",
+                  "Latest game",
+                  "Duplicate game IDs"),
+  Value = c(nrow(raw),
+            ncol(raw),
+            as.character(min(raw$GAME_DATE, na.rm = TRUE)),
+            as.character(max(raw$GAME_DATE, na.rm = TRUE)),
+            sum(duplicated(raw$GAME_ID)))
+)
+
+knitr::kable(dataset_summary, caption = "Dataset Overview")
+
+# Display only variables containing missing values
+missing_table <- tibble(
+  Variable = names(raw),
+  Missing = colSums(is.na(raw)),
+  `Missing Percentage` = 100 * colMeans(is.na(raw))
+) %>%
+  filter(Missing > 0)
+
+knitr::kable(
+  missing_table,
+  digits = 3,
+  caption = "Variables Containing Missing Values"
+)
+
+```
+
+There are no duplicate game IDs. The original file has one missing game outcome and one missing free-throw percentage, both belonging to the unfinished December 2, 2026 game. We remove the incomplete game because a win or loss has not yet been recorded.
+
+```{r clean-data}
+games <- raw %>%
+  filter(WL %in% c("W", "L"), MIN > 0, FGA > 0) %>%
+  distinct(GAME_ID, .keep_all = TRUE) %>%
+  arrange(GAME_DATE)
+
+knitr::kable(games %>% count(season_type), caption = "Completed games by game type")
+
+# Use regular-season games for a consistent historical comparison.
+data <- games %>%
+  filter(season_type == "Regular Season") %>%
+  mutate(
+    WIN = ifelse(WL == "W", 1, 0),
+    outcome = factor(WL, levels = c("L", "W"), labels = c("Loss", "Win")),
+    HOME = ifelse(str_detect(MATCHUP, fixed("vs.")), 1, 0),
+    year = as.integer(substr(season, 1, 4)),
+    ERA = cut(year, breaks = c(1991, 2002, 2013, 2026),
+              labels = c("1992-2002", "2003-2013", "2014-2026")),
+    EFG_PCT = 100 * (FGM + 0.5 * FG3M) / FGA,
+    THREE_RATE = 100 * FG3A / FGA,
+    FT_RATE = 100 * FTM / FGA,
+    # Adjust counting statistics for extra playing time in overtime.
+    across(c(OREB, DREB, AST, TOV, STL, BLK),
+           ~ .x * 240 / MIN, .names = "{.col}_48")
+  )
+
+predictors <- c("EFG_PCT", "THREE_RATE", "FT_RATE", "OREB_48", "DREB_48",
+                "AST_48", "TOV_48", "STL_48", "BLK_48")
+
+data <- data %>% drop_na(all_of(c("WIN", "HOME", "ERA", predictors)))
+
+dim(data)
+```
+
+Our main data set has 2735 regular-season games. We created the following variables for analysis:
+
+- WIN: 1 for a win and 0 for a loss. Nominal data.
+- HOME: 1 for a home-designated game and 0 for an away-designated game. Nominal Data
+- ERA: three time periods based on season starting year (1992–2002, 2003–2013, and 2014–2026). These are our chosen groupings, not official NBA eras. Ordinal Data.
+- EFG_PCT: effective field goal percentage. A made three-pointer receives extra credit. Ratio data
+- THREE_RATE: percentage of field goal attempts that are three-pointers. Ratio data
+- FT_RATE: free throws made per 100 field goal attempts. Ratio data
+- Statistics ending in \_48: rebounds, assists, turnovers, steals and blocks per 48 minutes of team playing time. This adjusts for overtime but not for pace. Excludes overtime.
+
+We do not include total points or final point differential as predictors, since the outcome of a game is determined by which team scores more points. We also avoid including total rebounds since we used offensive and defensive rebounds separately.
+
+# **4) Modeling+Evaluating**
+
+## **Basic EDA**
+
+We first look at the summary statistics to understand the distribution of each selected performance variable.
+
+```{r summary-statistics}
+
+# Summary statistics for each predictor
+summary_table <- data %>%
+  select(all_of(predictors)) %>%
+  pivot_longer(everything(),
+               names_to = "Variable",
+               values_to = "Value") %>%
+  group_by(Variable) %>%
+  summarise(
+    Min = min(Value, na.rm = TRUE),
+    Q1 = quantile(Value, 0.25, na.rm = TRUE),
+    Median = median(Value, na.rm = TRUE),
+    Mean = mean(Value, na.rm = TRUE),
+    Q3 = quantile(Value, 0.75, na.rm = TRUE),
+    Max = max(Value, na.rm = TRUE),
+    SD = sd(Value, na.rm = TRUE),
+    Missing = sum(is.na(Value)),
+    .groups = "drop"
+  )
+
+knitr::kable(summary_table, digits = 2,
+             caption = "Summary Statistics of Independent Variables")
+
+# Knicks performance by era
+era_summary <- data %>%
+  group_by(ERA) %>%
+  summarise(
+    Games = n(),
+    Wins = sum(WIN),
+    Losses = sum(WIN == 0),
+    `Win Percentage` = 100 * mean(WIN),
+    .groups = "drop"
+  )
+
+knitr::kable(era_summary, digits = 2,
+             caption = "Knicks Regular-Season Performance by Era")
+
+```
+
+### Historical performance
+
+First, we want to see how the Knicks' winning percentage has changed over time. Instead of using the number of wins, we use the percentage of games won so that seasons with different numbers of games can be compared. This is mainly because of external factors such as lockouts and COVID which impacted the total games played in certain seasons.
+
+```{r season-win-percentage, fig.width=8, fig.height=4}
+# Convert a season starting year to a short NBA season label, e.g. 2020 -> 20/21.
+season_label <- function(y) sprintf("%02d/%02d", as.integer(y) %% 100,
+                                    (as.integer(y) + 1L) %% 100)
+season_ticks <- c(seq(1992, 2024, by = 4), 2026)
+
+season_data <- data %>%
+  group_by(year) %>%
+  summarise(win_pct = 100 * mean(WIN),
+            efg_pct = mean(EFG_PCT),
+            three_rate = mean(THREE_RATE), .groups = "drop")
+
+ggplot(season_data, aes(x = year, y = win_pct)) +
+  geom_line(color = "#006BB6") +
+  geom_point(color = "#F58426") +
+  geom_hline(yintercept = 50, linetype = "dashed", color = "grey50") +
+  labs(title = "Knicks regular-season winning percentage over time",
+       subtitle = "26/27 is incomplete",
+       x = "NBA season", y = "Win percentage (%)") +
+  scale_x_continuous(breaks = season_ticks, labels = season_label) +
+  theme_minimal(base_size = 13)
+```
+
+The Knicks' success fluctuates rather than following a steady upward or downward trend. Across the three eras, their winning percentages are approximately 58.7%, 43.0% and 44.7%, respectively. The most recent era includes both weaker and stronger seasons. The final point represents an incomplete season and may change.
+
+### Changes in shooting
+
+Since three-point shooting is an important part of our question, we compare the average effective field goal percentage and three-point attempt share across seasons.
+
+```{r shooting-trends, fig.width=8, fig.height=5}
+season_data %>%
+  select(year, efg_pct, three_rate) %>%
+  pivot_longer(-year, names_to = "variable", values_to = "percentage") %>%
+  mutate(variable = recode(variable,
+                           efg_pct = "Effective field goal percentage",
+                           three_rate = "Three-point attempt share")) %>%
+  ggplot(aes(x = year, y = percentage)) +
+  geom_line(color = "#006BB6") +
+  geom_point(color = "#F58426") +
+  facet_wrap(~variable, ncol = 1, scales = "free_y") +
+  labs(title = "The Knicks' shooting style has changed over time",
+       subtitle = "26/27 is incomplete",
+       x = "NBA season", y = "Percentage (%)") +
+  scale_x_continuous(breaks = season_ticks, labels = season_label) +
+  theme_minimal(base_size = 13)
+```
+
+```{r shooting-era-summary}
+knitr::kable(data %>% group_by(ERA) %>%
+  summarise(`Effective FG (%)` = mean(EFG_PCT),
+            `Three-point attempt share (%)` = mean(THREE_RATE), .groups = "drop"),
+  digits = 2)
+```
+
+Three-point attempt share increased from about 17.9% in the first era, to 25.6%, to then 34.3% in the most recent era. Effective field goal percentage also increased from about 48.7% to 49.6%, then to 51.7%. This shows the Knicks' offensive style has changed, but the increase in three-point usage does not by itself show that three-pointers have become more important to winning. These are averages of game-level percentages, not ratios of total shots across a season.
+
+### Boxplots of wins and losses
+
+Since the dependent variable is categorical (win or loss), we compare the distributions of our independent variables in each outcome group using boxplots. We separate the boxplots into three eras to see whether these differences appear consistent over time.
+
+```{r knicks-boxplots, fig.width=8, fig.height=3.8}
+labels <- c(EFG_PCT = "Effective field goal percentage (%)",
+            THREE_RATE = "Three-point attempt share (%)",
+            FT_RATE = "Free throws made per 100 FGA",
+            OREB_48 = "Offensive rebounds per 48 minutes",
+            DREB_48 = "Defensive rebounds per 48 minutes",
+            AST_48 = "Assists per 48 minutes",
+            TOV_48 = "Turnovers per 48 minutes",
+            STL_48 = "Steals per 48 minutes",
+            BLK_48 = "Blocks per 48 minutes")
+
+for (variable in predictors) {
+  plot <- ggplot(data, aes(x = outcome, y = .data[[variable]], colour = outcome)) +
+    geom_boxplot(fill = "white", width = 0.65) +
+    facet_wrap(~ERA, nrow = 1, labeller = as_labeller(c(
+      "1992-2002" = "92/93–02/03", "2003-2013" = "03/04–13/14",
+      "2014-2026" = "14/15–26/27"))) +
+    scale_colour_manual(values = c("Loss" = "#8A94A0", "Win" = "#006BB6"),
+                        guide = "none") +
+    labs(title = paste(labels[variable], "by game outcome"),
+         x = "Game outcome", y = unname(labels[variable])) +
+    theme_minimal(base_size = 12)
+  print(plot)
+}
+```
+
+```{r outcome-medians}
+knitr::kable(data %>% group_by(outcome) %>%
+  summarise(across(all_of(predictors), median), .groups = "drop"), digits = 2,
+  caption = "Median game statistics in losses and wins (all eras)")
+```
+
+The Knicks generally shoot more efficiently in wins than in losses. Defensive rebounds also tend to be higher in wins. Assists appear higher in wins in the overall median comparison, but they may be related to shooting efficiency, so we cannot conclude that assists independently explain winning. Three-point attempt share does not show the same clear separation as effective shooting percentage. We use the regression below to compare these relationships after controlling for other variables.
+
+## **Machine Learning Model: Logistic Regression**
+
+Our dependent variable is binary, so we use logistic regression rather than linear regression. Logistic regression estimates the probability of a win between 0 and 1. It also allows us to examine the direction of each variable's association with winning.
+
+We fit a logistic regression using the game performance variables, home designation and era. The era variable allows the baseline probability of a win to differ across time periods.
+
+We divide the games by **NBA season**, not calendar year. All seasons from 1992–93 through 2024–25 form the training set. The complete 2025–26 regular season is reserved for final testing.
+
+### Time-based cross-validation
+
+Instead of randomly assigning games to folds, we use five training windows. Each validation set contains the next two seasons. We start validation in 2015–16 so the training set contains all three era categories. We do not use the final test season to select or tune the model.
+
+```{r cross-validation}
+train <- data %>% filter(year <= 2024)
+test <- data %>% filter(year == 2025)
+
+model_formula <- WIN ~ EFG_PCT + THREE_RATE + FT_RATE + OREB_48 + DREB_48 +
+  AST_48 + TOV_48 + STL_48 + BLK_48 + HOME + ERA
+
+fold_starts <- seq(2015, 2023, by = 2)
+cv_results <- tibble()
+
+for (start in fold_starts) {
+  fold_train <- train %>% filter(year < start)
+  fold_validation <- train %>% filter(year >= start, year <= start + 1)
+
+  fold_model <- glm(model_formula, data = fold_train, family = binomial)
+  fold_prob <- predict(fold_model, newdata = fold_validation, type = "response")
+  fold_pred <- ifelse(fold_prob >= 0.5, 1, 0)
+  fold_baseline <- ifelse(mean(fold_train$WIN) >= 0.5, 1, 0)
+
+  cv_results <- bind_rows(cv_results, tibble(
+    Training = paste(season_label(min(fold_train$year)), season_label(start - 1), sep = "–"),
+    Validation = paste(season_label(start), season_label(start + 1), sep = "–"),
+    Games = nrow(fold_validation),
+    Accuracy = mean(fold_pred == fold_validation$WIN),
+    Baseline = mean(fold_baseline == fold_validation$WIN)
+  ))
+}
+
+knitr::kable(cv_results, digits = 3, caption = "Expanding-window cross-validation")
+knitr::kable(cv_results %>% summarise(
+  Mean_accuracy = mean(Accuracy), SD_accuracy = sd(Accuracy),
+  Mean_baseline = mean(Baseline)), digits = 3)
+```
+
+The mean validation accuracy is 81.9%%, and the standard deviation across folds is 3.9% percentage points. This lets us examine how consistently the same model classifies games in later seasons, rather than relying on one split. Each fold is evaluated using its own training data and the model does not see its validation outcomes when fitting. These are unweighted averages across folds.
+
+### Final test: 2025–26
+
+```{r train-test}
+model <- glm(model_formula, data = train, family = binomial)
+
+probability <- predict(model, newdata = test, type = "response")
+prediction <- ifelse(probability >= 0.5, 1, 0)
+
+baseline <- ifelse(mean(train$WIN) >= 0.5, 1, 0)
+accuracy <- mean(prediction == test$WIN)
+baseline_accuracy <- mean(baseline == test$WIN)
+
+knitr::kable(data.frame(Model = c("Majority class baseline", "Logistic regression"),
+                        Accuracy = c(baseline_accuracy, accuracy)), digits = 3)
+cat("Training games:", nrow(train), "\nTest games:", nrow(test))
+```
+
+```{r confusion-matrix, fig.width=5, fig.height=4}
+confusion <- table(
+  Actual = factor(test$WIN, levels = c(0, 1), labels = c("Loss", "Win")),
+  Predicted = factor(prediction, levels = c(0, 1), labels = c("Loss", "Win"))
+)
+knitr::kable(confusion, caption = "Confusion matrix: held-out games")
+
+ggplot(as.data.frame(confusion), aes(x = Predicted, y = Actual, fill = Freq)) +
+  geom_tile(color = "white") +
+  geom_text(aes(label = Freq), size = 6) +
+  scale_fill_gradient(low = "#E8EFF6", high = "#006BB6") +
+  labs(title = "Logistic regression classification", fill = "Games") +
+  theme_minimal()
+```
+
+The logistic regression correctly classifies 89% of the 82 held-out games, compared with 35.4% for the training-majority baseline. The model correctly identifies 47 wins and 26 losses (73/82 total). Since the model uses statistics measured during each game, these results describe classification of completed games, not the ability to predict wins before tipoff.
+
+### Which variables contribute most to success?
+
+To keep the final test season separate, the historical coefficient and interaction analysis below also uses the training seasons only (1992–93 through 2024–25). Exponentiating coefficients gives odds ratios. To make them understandable, the table uses a five-percentage-point increase in shooting efficiency, ten-percentage-point increases in shot share and free-throw production, and one-unit increases for the other statistics.
+
+```{r regression-results}
+full_model <- model
+
+coefficients <- as.data.frame(summary(full_model)$coefficients)
+terms <- c(predictors, "HOME")
+changes <- c(5, 10, 10, rep(1, 6), 1)
+results <- data.frame(
+  Variable = terms,
+  Increase = changes,
+  Odds_ratio = exp(coefficients[terms, "Estimate"] * changes),
+  P_value = coefficients[terms, "Pr(>|z|)"]
+)
+# Adjust the individual p-values for the ten comparisons.
+results$Adjusted_p <- p.adjust(results$P_value, method = "holm")
+results %>%
+  mutate(
+    P_value = formatC(P_value, format = "e", digits = 3),
+    Adjusted_p = formatC(Adjusted_p, format = "e", digits = 3)
+  ) %>%
+  knitr::kable(
+    digits = 4,
+    caption = "Adjusted associations with winning"
+  )
+```
+
+Because variables are measured in different units, we do not rank them by coefficient size. Instead, removes each predictor separately and shows how much model fit worsens. A larger likelihood-ratio statistic means that a variable adds more explanatory information after accounting for the remaining variables.
+
+```{r variable-importance, fig.width=8, fig.height=4.5}
+importance <- as.data.frame(drop1(full_model, test = "Chisq"))
+importance$Variable <- rownames(importance)
+importance <- importance %>%
+  filter(Variable %in% terms) %>%
+  transmute(Variable, Importance = LRT) %>%
+  arrange(desc(Importance))
+
+knitr::kable(importance, digits = 2,
+             caption = "Decrease in model fit when each variable is removed")
+
+ggplot(importance, aes(x = reorder(Variable, Importance), y = Importance)) +
+  geom_col(fill = "#006BB6") +
+  coord_flip() +
+  labs(title = "Effective shooting and defensive rebounding are the leading indicators",
+       x = NULL, y = "Increase in model deviance") +
+  theme_minimal(base_size = 12)
+```
+
+Effective field goal percentage is the most impactful variable in this model, followed by defensive rebounds, steals and turnovers. Holding the other predictors constant, a five-percentage-point increase in effective field goal percentage is associated with approximately `r round(exp(coef(full_model)["EFG_PCT"] * 5), 2)` times the odds of winning. Three extra defensive rebounds per 48 minutes correspond to about `r round(exp(coef(full_model)["DREB_48"] * 3), 2)` times the odds, while three extra turnovers correspond to about `r round(exp(coef(full_model)["TOV_48"] * 3), 2)` times the odds. These are changes in odds, not changes in probability. Assists contribute relatively little additional information after the other variables are included.
+
+Three-point attempt share has a negative adjusted relationship when effective shooting efficiency is held constant. That does not imply the Knicks should shoot fewer three-pointers: shot selection and efficiency are related, and game situation can affect both. These results are correlations, not causal estimates.
+
+## **Hypothesis Test: Does the importance of the variables change over time?**
+
+Our second question is whether the relationships between game performance and winning differ across eras. We compare the previous logistic regression to another model that allows each of the nine performance statistics to have a different coefficient in each era.
+
+- H0: The relationships between the performance statistics and winning are the same across eras (all interaction coefficients are zero).
+- Ha: At least one performance statistic has a different relationship with winning across eras.
+
+We use a likelihood-ratio test at a significance level of 0.05. This is a single joint hypothesis test. Both models use the same observations and home designation is held constant across eras.
+
+```{r hypothesis-test}
+era_model <- glm(
+  WIN ~ (EFG_PCT + THREE_RATE + FT_RATE + OREB_48 + DREB_48 +
+           AST_48 + TOV_48 + STL_48 + BLK_48) * ERA + HOME,
+  data = train, family = binomial
+)
+
+era_test <- anova(full_model, era_model, test = "Chisq")
+knitr::kable(era_test, digits = 4)
+```
+
+The likelihood-ratio statistic is approximately `r round(era_test$Deviance[2], 2)` with `r era_test$Df[2]` degrees of freedom, giving a p-value of approximately `r round(era_test[["Pr(>Chi)"]][2], 3)`. Since this is above 0.05, we fail to reject the null hypothesis. Although we observed a change in the Knicks' playing style, we did not find sufficient evidence that the relationships between the selected performance statistics and winning changed across these three eras. This does not prove that the relationships are equal.
+
+## **Conclusion**
+
+Based on our EDA and regression analysis, the effective field goal percentage and defensive rebounding stats stand out as the strongest indicators for predicting the Knicks to win, with steals and turnovers also providing important explanatory information. Although it seems like the Knicks have increased their reliance on three-point shooting over time, our interaction test does not provide sufficient statistical evidence that the relationships between the selected performance statistics and winning have changed across our three eras.
+
+Our logistic regression achieved an average cross-validation accuracy of 81.9%, with a standard deviation of 0.039. When evaluated on the testing season (2025-26), the model correctly classified 89% of games, outperforming the baseline accuracy of 35.4%. These results demonstrate that our selected performance statistics are useful in separating wins from losses across different seasons. However, because the model uses statistics recorded during games, its purpose is to explain completed game outcomes rather than predict future games.
+
+A coaching staff could use these findings to prioritize shooting efficiency, defensive rebounding and possession management when evaluating team performance. However, our results demonstrate statistical correlations rather than causal relationships. Other factors, such as opponent strength, injuries, player lineups and pace of play, are not accounted for in our model. Additionally, games within the same season may not be entirely independent, which is a limitation of our statistical analysis. Future research could incorporate these factors to develop a better understanding of what impacts the Knicks' success.

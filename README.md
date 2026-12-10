@@ -8,7 +8,7 @@ GROUP: John Tapia, James Pfaff, Jacob Dudas
 [![Video Tutorial](https://img.shields.io/badge/Video_Tutorial-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/tt8xlcilWUo)
 [![Project Analysis](https://img.shields.io/badge/Project_Analysis-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/_h_ypuYKXBk)
 [![Project Website](https://img.shields.io/badge/Project_Website-006BB6?style=for-the-badge&logo=github&logoColor=white)](https://tapiaj-git.github.io/DS201Final_Knicks/)
-
+[![Run in RStudio Cloud](https://img.shields.io/badge/Run_in_RStudio_Cloud-276DC3?style=for-the-badge&logo=r&logoColor=white)](https://posit.cloud/content/13524224)
 
 # **1) Business Understanding**
 

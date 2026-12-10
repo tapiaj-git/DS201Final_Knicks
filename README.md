@@ -1,7 +1,7 @@
 New York Knicks Performance Analysis
 ================
 
-GROUP: John Tapia, James Pfaff. Jacob Dudas
+GROUP: John Tapia, James Pfaff, Jacob Dudas
 
 ## Project Resources
 

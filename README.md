@@ -3,7 +3,12 @@ New York Knicks Performance Analysis
 
 GROUP: John Tapia, James Pfaff. Jacob Dudas
 
-Imported libraries
+## Project Resources
+
+[![Video Tutorial](https://img.shields.io/badge/Video_Tutorial-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/tt8xlcilWUo)
+[![Project Analysis](https://img.shields.io/badge/Project_Analysis-FF0000?style=for-the-badge&logo=youtube&logoColor=white)](https://youtu.be/_h_ypuYKXBk)
+[![Project Website](https://img.shields.io/badge/Project_Website-006BB6?style=for-the-badge&logo=github&logoColor=white)](https://tapiaj-git.github.io/DS201Final_Knicks/)
+
 
 # **1) Business Understanding**
 
